@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>TerraRun — Alpha 11.0</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <style>
+    html, body { margin: 0; height: 100%; background: #87CEEB; overflow: hidden; }
+    canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+
+    .overlay {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      font-family: system-ui, Arial; color: #111; pointer-events: none; opacity: 0; transition: opacity .25s;
+    }
+    .overlay.show { opacity: 1; pointer-events: auto; }
+    .overlay .card {
+      background: rgba(255,255,255,.92); border-radius: 12px; padding: 18px 24px; text-align: center;
+      box-shadow: 0 12px 30px rgba(0,0,0,.25); font-weight: 600;
+    }
+
+    /* NEW: Win overlay (yellow fade, checkered flags, big text, play again button) */
+    .overlay.win {
+      background: rgba(255, 223, 0, 0.85); /* warm yellow fade */
+      flex-direction: column;
+      gap: 20px;
+    }
+    .winStage { position: relative; width: min(90vw, 900px); height: min(60vh, 520px); }
+    .winText {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      font-size: clamp(40px, 8vw, 120px); font-weight: 900; color: #000; letter-spacing: 2px; z-index: 2;
+      opacity: 0; transform: translateY(10px); transition: opacity .35s ease .2s, transform .35s ease .2s;
+      text-shadow: 0 6px 0 rgba(0,0,0,.15);
+    }
+    .overlay.win.show .winText { opacity: 1; transform: translateY(0); }
+
+    .flagsWrap { position: absolute; inset: 0; z-index: 1; pointer-events: none; opacity: 0;
+      transition: opacity .35s ease .35s; }
+    .overlay.win.show .flagsWrap { opacity: 1; }
+    .flag {
+      position: absolute; width: clamp(140px, 22vw, 260px); height: clamp(90px, 14vw, 170px);
+      background:
+        conic-gradient(#000 90deg, #fff 0 180deg, #000 0 270deg, #fff 0) 0 0/40px 40px,
+        conic-gradient(#fff 90deg, #000 0 180deg, #fff 0 270deg, #000 0) 20px 20px/40px 40px;
+      border: 4px solid #111; box-shadow: 0 12px 28px rgba(0,0,0,.25);
+    }
+    .pole {
+      position: absolute; width: 10px; height: 180%; background: linear-gradient(#333, #111);
+      box-shadow: 0 6px 14px rgba(0,0,0,.25);
+    }
+    .flag.left  { left: 14%; top: 22%; transform: rotate(-25deg); transform-origin: left center; }
+    .flag.right { right: 14%; top: 22%; transform: rotate(25deg);  transform-origin: right center; }
+    .pole.left  { left: calc(14% - 18px); top: 10%; transform: rotate(-25deg); transform-origin: top; }
+    .pole.right { right: calc(14% - 18px); top: 10%; transform: rotate(25deg);  transform-origin: top; }
+
+    .playAgain {
+      z-index: 3; opacity: 0; transform: translateY(8px);
+      transition: opacity .35s ease .55s, transform .35s ease .55s;
+      background: #fff; border: 2px solid #111; color: #111; font: 700 18px/1 system-ui, Arial;
+      padding: 12px 22px; border-radius: 10px; cursor: pointer; box-shadow: 0 8px 20px rgba(0,0,0,.25);
+    }
+    .overlay.win.show .playAgain { opacity: 1; transform: translateY(0); }
+    .playAgain:active { transform: translateY(2px); }
+
+    .hint {
+      position: fixed; left: 0; right: 0; bottom: 10px; text-align: center; font: 12px/1.2 system-ui, Arial;
+      color: rgba(0,0,0,.75); text-shadow: 0 1px 0 rgba(255,255,255,.5); pointer-events: none;
+    }
+
+    /* On-screen controls (joystick + jump) */
+    .hud { position: fixed; inset: 0; pointer-events: none; }
+    .joy {
+      position: absolute; left: 16px; bottom: 16px; width: 128px; height: 128px; pointer-events: auto;
+      touch-action: none; opacity: .85;
+    }
+    .joy .base {
+      position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(ellipse at center, rgba(255,255,255,.2), rgba(0,0,0,.2));
+      border: 2px solid rgba(0,0,0,.25); box-shadow: inset 0 6px 12px rgba(0,0,0,.2);
+    }
+    .joy .stick {
+      position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #fff, #ddd 35%, #bbb 70%, #999);
+      border: 2px solid rgba(0,0,0,.3); box-shadow: 0 8px 16px rgba(0,0,0,.25);
+      transition: transform .06s linear;
+    }
+    .jumpBtn {
+      position: absolute; right: 16px; bottom: 24px; width: 88px; height: 88px; pointer-events: auto;
+      border-radius: 50%; touch-action: none; opacity: .9;
+      background: radial-gradient(circle at 35% 35%, #fff, #ffd966 40%, #f1c40f 75%, #d4ac0d);
+      border: 2px solid rgba(0,0,0,.25); box-shadow: 0 8px 18px rgba(0,0,0,.25);
+    }
+    .jumpBtn:active { transform: scale(0.96); }
+
+    @media (min-width: 900px) {
+      .hint { bottom: 14px; font-size: 13px; }
+      .joy { opacity: .7; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- Existing game-over overlay (unchanged) -->
+  <div id="overlay" class="overlay"><div class="card" id="overlayText">Game Over — Press R to Restart</div></div>
+
+  <!-- NEW: Win overlay -->
+  <div id="winOverlay" class="overlay win">
+    <div class="winStage">
+      <div class="flagsWrap">
+        <div class="pole left"></div>
+        <div class="pole right"></div>
+        <div class="flag left"></div>
+        <div class="flag right"></div>
+      </div>
+      <div class="winText">You Win!</div>
+    </div>
+    <button id="playAgain" class="playAgain" aria-label="Play Again">Play Again</button>
+  </div>
+
+  <div class="hint">Move: ← → or A D or joystick • Jump: ↑ / W / Space or yellow button • Restart: R</div>
+
+  <!-- On-screen controls -->
+  <div class="hud">
+    <div class="joy" id="joy">
+      <div class="base"></div>
+      <div class="stick" id="stick"></div>
+    </div>
+    <button class="jumpBtn" id="jumpBtn" aria-label="Jump"></button>
+  </div>
+
+  <script>
+  // Canvas setup
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  function resize() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+  window.addEventListener('resize', resize); resize();
+
+  // Input (keyboard + virtual)
+  const keys = {};
+  addEventListener('keydown', e => {
+    keys[e.code] = true;
+    if (["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Space"].includes(e.code)) e.preventDefault();
+  });
+  addEventListener('keyup',   e => { keys[e.code] = false; });
+
+  // Virtual joystick
+  const joy = document.getElementById('joy');
+  const stick = document.getElementById('stick');
+  const jumpBtn = document.getElementById('jumpBtn');
+  let joyActive = false, joyId = null, joyCenter = {x:0,y:0};
+  let joyVec = {x:0,y:0};
+  let joyLeft = false, joyRight = false, joyJump = false;
+  function setStick(dx, dy) { stick.style.transform = `translate(${dx}px, ${dy}px)`; }
+  function joyStart(e) {
+    const t = e.changedTouches ? e.changedTouches[0] : e;
+    if (joyActive) return;
+    if (!joy.contains(t.target)) return;
+    const rect = joy.getBoundingClientRect();
+    joyCenter.x = rect.left + rect.width/2; joyCenter.y = rect.top + rect.height/2;
+    joyActive = true; joyId = t.identifier ?? 'mouse'; joyMove(e);
+  }
+  function joyMove(e) {
+    if (!joyActive) return;
+    const touches = e.changedTouches ? Array.from(e.changedTouches) : [e];
+    const t = touches.find(it => (it.identifier ?? 'mouse') === joyId); if (!t) return;
+    const dx = t.clientX - joyCenter.x, dy = t.clientY - joyCenter.y;
+    const max = 42, mag = Math.hypot(dx, dy), cl = mag > max ? max / mag : 1;
+    const ndx = dx * cl, ndy = dy * cl; setStick(ndx, ndy);
+    joyVec.x = ndx / max; joyVec.y = ndy / max;
+    const dead = 0.25; joyLeft = joyVec.x < -dead; joyRight = joyVec.x > dead; e.preventDefault();
+  }
+  function joyEnd(e) {
+    if (!joyActive) return;
+    const touches = e.changedTouches ? Array.from(e.changedTouches) : [e];
+    if (!touches.some(it => (it.identifier ?? 'mouse') === joyId)) return;
+    joyActive = false; joyId = null; joyVec = {x:0,y:0}; joyLeft = joyRight = false; setStick(0,0);
+  }
+  joy.addEventListener('pointerdown', joyStart);
+  addEventListener('pointermove', joyMove);
+  addEventListener('pointerup', joyEnd);
+  addEventListener('pointercancel', joyEnd);
+  joy.addEventListener('touchstart', joyStart, {passive:false});
+  addEventListener('touchmove', joyMove, {passive:false});
+  addEventListener('touchend', joyEnd);
+  addEventListener('touchcancel', joyEnd);
+
+  // Jump button
+  function setJump(v){ joyJump = v; }
+  jumpBtn.addEventListener('pointerdown', e => { setJump(true); e.preventDefault(); });
+  jumpBtn.addEventListener('pointerup',   () => setJump(false));
+  jumpBtn.addEventListener('pointercancel', () => setJump(false));
+  jumpBtn.addEventListener('touchstart', e => { setJump(true); e.preventDefault(); }, {passive:false});
+  jumpBtn.addEventListener('touchend',   () => setJump(false));
+  jumpBtn.addEventListener('touchcancel',() => setJump(false));
+
+  // World generation (unchanged core rules)
+  const SEG_COUNT = 45;
+  const GAP_MIN = 220, GAP_MAX = 300;
+  const LEN_MIN = 140, LEN_MAX = 240;
+  const SLOPE_OPTIONS = [0, 0.18, -0.18, 0.32, -0.32];
+  const PLATFORM_THICK = 44;     // thicker platforms
+  const GRASS_THICK = 12;        // grass cap thickness
+  const BASE_Y = () => canvas.height * 0.7;
+
+  let segments = []; // {x1,y1,x2,y2,len}
+  let worldEnd = 0;
+
+  function buildWorld() {
+    segments = [];
+    let x = 80;
+    let y = BASE_Y();
+    for (let i = 0; i < SEG_COUNT; i++) {
+      const len = rand(LEN_MIN, LEN_MAX);
+      let angle = 0;
+      if (i === 0) {
+        angle = 0; // first starting block must be straight
+      } else {
+        angle = SLOPE_OPTIONS[randInt(0, SLOPE_OPTIONS.length - 1)];
+        if (i < 4) angle = Math.random() < 0.6 ? 0 : angle; // early bias flat
+      }
+      const x1 = x, y1 = y;
+      const x2 = x1 + len;
+      const y2 = y1 + Math.tan(angle) * len;
+      segments.push({ x1, y1, x2, y2, len });
+      x = x2 + rand(GAP_MIN, GAP_MAX);
+      y = clamp(y2 + rand(-40, 40), canvas.height * 0.45, canvas.height * 0.85);
+    }
+    worldEnd = segments[segments.length - 1].x2 + 400;
+    placePistons();
+    placeFlags();
+
+    // Spawn ball on first (flat) segment
+    const s0 = segments[0];
+    ball.x = s0.x1 + 40;
+    ballGroundAtX(ball.x);
+    ball.vx = 0; ball.vy = 0;
+  }
+
+  // Pistons (downward crushers)
+  const pistons = []; // {x, topY, bottomY, w,h, phase, y}
+  function placePistons() {
+    pistons.length = 0;
+    for (let i = 4; i < segments.length; i += 6) {
+      const s = segments[i];
+      const midX = (s.x1 + s.x2) / 2;
+      const topY = Math.min(s.y1, s.y2) - 180;
+      const bottomY = Math.min(s.y1, s.y2) - 20;
+      pistons.push({
+        x: midX - 30, topY, bottomY, w: 60, h: 90,
+        phase: Math.random() * 2000, y: topY
+      });
+    }
+  }
+
+  // Clouds (parallax)
+  const clouds = [];
+  function initClouds() {
+    clouds.length = 0;
+    for (let i = 0; i < 10; i++) {
+      clouds.push({
+        x: Math.random() * worldEnd,
+        y: rand(60, 200),
+        w: rand(120, 220),
+        h: rand(28, 40),
+        speed: rand(0.08, 0.22)
+      });
+    }
+  }
+
+  // Flags
+  const flagStart = { x: 0, y: 0 };
+  const flagEnd   = { x: 0, y: 0 };
+  function placeFlags() {
+    const sFirst = segments[0];
+    const sLast  = segments[segments.length-1];
+    flagStart.x = sFirst.x1 - 40;
+    flagStart.y = Math.min(sFirst.y1, sFirst.y2);
+    flagEnd.x   = sLast.x2 + 20;
+    flagEnd.y   = Math.min(sLast.y1, sLast.y2);
+  }
+
+  // Ball (rolling + slope slide)
+  const ball = {
+    x: 120, y: 100, r: 20,
+    vx: 0, vy: 0,
+    speed: 6.2,
+    jump: -12.5,
+    onGround: false,
+    rot: 0
+  };
+
+  // Camera
+  let camX = 0;
+
+  // State/UI
+  let won = false, over = false;
+  let prevJump = false;
+  const overlay = document.getElementById('overlay');
+  const overlayText = document.getElementById('overlayText');
+  const winOverlay = document.getElementById('winOverlay');
+  const playAgainBtn = document.getElementById('playAgain');
+
+  // Utils
+  function rand(min, max) { return min + Math.random() * (max - min); }
+  function randInt(min, max) { return Math.floor(min + Math.random() * (max - min + 1)); }
+  function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function lerp(a,b,t){ return a + (b-a)*t; }
+
+  // Segment helpers
+  function segYAtX(seg, x) {
+    if (x < seg.x1 || x > seg.x2) return null;
+    const t = (x - seg.x1) / (seg.x2 - seg.x1);
+    return lerp(seg.y1, seg.y2, t);
+  }
+  function ballGroundAtX(x) {
+    for (const seg of segments) {
+      const y = segYAtX(seg, x);
+      if (y !== null) { ball.x = x; ball.y = y - ball.r; return true; }
+    }
+    return false;
+  }
+
+  // Pistons animation
+  function updatePistons(time) {
+    for (const p of pistons) {
+      const t = ((time + p.phase) % 2000) / 2000;
+      const k = 0.5 - 0.5 * Math.cos(t * Math.PI * 2); // smooth down-up
+      p.y = p.topY + (p.bottomY - p.topY) * k;
+    }
+  }
+
+  // Ground collision and rolling
+  function handleGroundCollision() {
+    ball.onGround = false;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (ball.x + ball.r < seg.x1 || ball.x - ball.r > seg.x2) continue;
+      const yOnSeg = segYAtX(seg, ball.x);
+      if (yOnSeg === null) continue;
+
+      const foot = ball.y + ball.r;
+      if (foot >= yOnSeg - 2 && ball.vy >= 0) {
+        // Land on segment
+        ball.y = yOnSeg - ball.r;
+        ball.vy = 0;
+        ball.onGround = true;
+
+        // Slope slide + friction + rolling
+        const angle = Math.atan2(seg.y2 - seg.y1, seg.x2 - seg.x1);
+        ball.vx += Math.sin(angle) * 0.35;
+        ball.vx *= 0.985;
+        ball.rot += ball.vx / ball.r;
+        return;
+      }
+    }
+  }
+
+  // Ball update
+  function updateBall(dt) {
+    const left  = (keys['ArrowLeft'] || keys['KeyA']) || joyLeft;
+    const right = (keys['ArrowRight']|| keys['KeyD']) || joyRight;
+    const jumpHeld = (keys['ArrowUp'] || keys['KeyW'] || keys['Space']) || joyJump;
+
+    // Horizontal input
+    if (left && !right)  ball.vx = -ball.speed;
+    else if (right && !left) ball.vx =  ball.speed;
+    else ball.vx = 0.98 * ball.vx;
+
+    // Gravity
+    ball.vy += 0.6;
+
+    // Apply velocity
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+
+    // Ground handling
+    handleGroundCollision();
+
+    // Jump (edge-triggered)
+    if (jumpHeld && !prevJump && ball.onGround) {
+      ball.vy = ball.jump;
+      ball.onGround = false;
+    }
+    prevJump = jumpHeld;
+
+    // Fall out of world
+    if (ball.y - ball.r > canvas.height + 400) triggerGameOver("You fell — Press R to Restart");
+
+    // Camera follow
+    camX = clamp(ball.x - canvas.width * 0.35, 0, Math.max(0, worldEnd - canvas.width));
+  }
+
+  // Piston collision
+  function checkPistonCrush() {
+    for (const p of pistons) {
+      const rectX = p.x, rectY = p.y, w = p.w, h = p.h;
+      const nx = clamp(ball.x, rectX, rectX + w);
+      const ny = clamp(ball.y, rectY, rectY + h);
+      const dx = ball.x - nx, dy = ball.y - ny;
+      if (dx*dx + dy*dy <= ball.r*ball.r) { triggerGameOver("Crushed by piston — Press R to Restart"); return; }
+    }
+  }
+
+  // Win check (show new win overlay)
+  function checkWin() {
+    if (ball.x > flagEnd.x - 10 && Math.abs((ball.y + ball.r) - flagEnd.y) < 120) {
+      triggerWin();
+    }
+  }
+
+  function triggerGameOver(msg) {
+    if (over || won) return;
+    over = true;
+    overlayText.textContent = msg;
+    overlay.classList.add('show');
+  }
+
+  function triggerWin() {
+    if (over || won) return;
+    won = true;
+    winOverlay.classList.add('show'); // yellow fade, flags, big text, button
+  }
+
+  function resetGame() {
+    over = false; won = false;
+    overlay.classList.remove('show');
+    winOverlay.classList.remove('show');
+    buildWorld();
+    initClouds();
+  }
+
+  // Drawing: background (sun + clouds), platforms (with grass), flags, pistons, ball
+  function drawBackground(time) {
+    // Cartoon shiny sun (fixed in view)
+    const sunX = 110, sunY = 110;
+    const spin = time * 0.002;
+
+    // Glow halo
+    const haloR = 110;
+    const halo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, haloR);
+    halo.addColorStop(0, 'rgba(255,255,120,0.9)');
+    halo.addColorStop(0.5, 'rgba(255,230,80,0.45)');
+    halo.addColorStop(1, 'rgba(255,215,0,0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath(); ctx.arc(sunX, sunY, haloR, 0, Math.PI * 2); ctx.fill();
+
+    // Rays (animated spin)
+    ctx.save(); ctx.translate(sunX, sunY); ctx.rotate(spin);
+    const rays = 16;
+    for (let i = 0; i < rays; i++) {
+      const a = (i / rays) * Math.PI * 2;
+      const x1 = Math.cos(a) * 48, y1 = Math.sin(a) * 48;
+      const x2 = Math.cos(a) * 96, y2 = Math.sin(a) * 96;
+      ctx.strokeStyle = "rgba(255,200,0,0.75)"; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Sun body with shiny highlight and face
+    const sunGrad = ctx.createRadialGradient(sunX - 12, sunY - 12, 8, sunX, sunY, 46);
+    sunGrad.addColorStop(0, '#fff7a8'); sunGrad.addColorStop(0.35, '#ffe066'); sunGrad.addColorStop(1, '#f1b20f');
+    ctx.fillStyle = sunGrad; ctx.beginPath(); ctx.arc(sunX, sunY, 46, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.65)'; ctx.beginPath(); ctx.ellipse(sunX - 16, sunY - 18, 16, 10, -0.6, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#6b4600';
+    ctx.beginPath(); ctx.arc(sunX - 14, sunY - 4, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(sunX + 14, sunY - 4, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#6b4600';
+    ctx.beginPath(); ctx.arc(sunX, sunY + 10, 12, 0.15*Math.PI, 0.85*Math.PI); ctx.stroke();
+
+    // Clouds (parallax)
+    for (const c of clouds) {
+      const cx = c.x - camX * 0.5;
+      const cy = c.y;
+      ctx.fillStyle = "rgba(255,255,255,0.95)";
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, c.w, c.h, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx - c.w*0.6, cy + 10, c.w*0.55, c.h*0.9, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx + c.w*0.6, cy + 10, c.w*0.55, c.h*0.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      c.x += c.speed;
+      if (cx > canvas.width + 250) c.x -= (canvas.width + 500);
+    }
+  }
+
+  function drawPlatformSegment(s) {
+    // Geometry
+    const x1 = s.x1 - camX, y1 = s.y1;
+    const x2 = s.x2 - camX, y2 = s.y2;
+    const dx = x2 - x1, dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const nx = -uy, ny = ux; // downward normal
+
+    // Dirt body quad (thick, sharp edges)
+    const b1x = x1 + nx * PLATFORM_THICK, b1y = y1 + ny * PLATFORM_THICK;
+    const b2x = x2 + nx * PLATFORM_THICK, b2y = y2 + ny * PLATFORM_THICK;
+
+    const dirtGrad = ctx.createLinearGradient(x1, y1, b1x, b1y);
+    dirtGrad.addColorStop(0, '#7a4e1e'); dirtGrad.addColorStop(1, '#3e2a13');
+    ctx.fillStyle = dirtGrad;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(b2x, b2y); ctx.lineTo(b1x, b1y); ctx.closePath(); ctx.fill();
+
+    // Top edge shadow for sharpness
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+
+    // Grass cap quad
+    const g1x = x1 + nx * GRASS_THICK, g1y = y1 + ny * GRASS_THICK;
+    const g2x = x2 + nx * GRASS_THICK, g2y = y2 + ny * GRASS_THICK;
+    const grassGrad = ctx.createLinearGradient(x1, y1, g1x, g1y);
+    grassGrad.addColorStop(0, '#2ecc71'); grassGrad.addColorStop(1, '#1eaa59');
+    ctx.fillStyle = grassGrad;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(g2x, g2y); ctx.lineTo(g1x, g1y); ctx.closePath(); ctx.fill();
+
+    // Grass blades along top (works on flats + diagonals)
+    const step = 18, bladeBaseLen = 8;
+    for (let t = 0; t <= len; t += step) {
+      const px = x1 + ux * t, py = y1 + uy * t;
+      const upx = -nx, upy = -ny;
+      const bx = px + upx * (GRASS_THICK * 0.3);
+      const by = py + upy * (GRASS_THICK * 0.3);
+      const tipx = px + upx * (GRASS_THICK + bladeBaseLen + rand(-2, 3));
+      const tipy = py + upy * (GRASS_THICK + bladeBaseLen + rand(-2, 3));
+      const sx = -uy * 3.5, sy = ux * 3.5;
+      ctx.fillStyle = ['#27ae60','#2ecc71','#1f9e58'][randInt(0,2)];
+      ctx.beginPath();
+      ctx.moveTo(bx - sx, by - sy);
+      ctx.lineTo(bx + sx, by + sy);
+      ctx.lineTo(tipx, tipy);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawSegments() { for (const s of segments) drawPlatformSegment(s); }
+
+  function drawFlags() {
+    // Start: green
+    const sx = flagStart.x - camX, sy = flagStart.y;
+    ctx.fillStyle = "#1abc9c"; ctx.fillRect(sx, sy - 42, 10, 42);
+    ctx.beginPath(); ctx.moveTo(sx + 10, sy - 42); ctx.lineTo(sx + 40, sy - 30); ctx.lineTo(sx + 10, sy - 18); ctx.closePath(); ctx.fill();
+
+    // End: red
+    const ex = flagEnd.x - camX, ey = flagEnd.y;
+    ctx.fillStyle = "#e74c3c"; ctx.fillRect(ex, ey - 42, 10, 42);
+    ctx.beginPath(); ctx.moveTo(ex + 10, ey - 42); ctx.lineTo(ex + 40, ey - 30); ctx.lineTo(ex + 10, ey - 18); ctx.closePath(); ctx.fill();
+  }
+
+  function drawPistons() {
+    for (const p of pistons) {
+      const x = p.x - camX;
+      // Rail slab (stone)
+      ctx.fillStyle = "#666";
+      ctx.fillRect(x + p.w*0.15, p.topY - 20, p.w*0.7, 20);
+
+      // Shaft (gives that real hang/rope vibe)
+      ctx.fillStyle = "#bbb";
+      const shaftH = (p.y - p.topY);
+      ctx.fillRect(x + p.w*0.45, p.topY, p.w*0.1, shaftH);
+
+      // Wooden head
+      ctx.fillStyle = "#8B5A2B";
+      ctx.fillRect(x, p.y, p.w, p.h);
+
+      // Edge detail
+      ctx.strokeStyle = "#6e4620"; ctx.lineWidth = 3;
+      ctx.strokeRect(x + 3, p.y + 3, p.w - 6, p.h - 6);
+    }
+  }
+
+  function drawBall() {
+    const px = ball.x - camX, py = ball.y;
+    ctx.save(); ctx.translate(px, py); ctx.rotate(ball.rot);
+    // shiny red gradient
+    const g = ctx.createRadialGradient(-ball.r*0.35, -ball.r*0.35, 3, 0, 0, ball.r);
+    g.addColorStop(0, "#ffffff"); g.addColorStop(0.15, "#ff9999"); g.addColorStop(1, "#990000");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, ball.r, 0, Math.PI * 2);
+    ctx.shadowColor = "rgba(255,0,0,0.6)"; ctx.shadowBlur = 14; ctx.fill(); ctx.shadowBlur = 0;
+    ctx.restore();
+  }
+
+  // Main loop
+  let lastTime = performance.now();
+  function loop(now) {
+    const dt = (now - lastTime) / 1000; lastTime = now;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    drawBackground(now);
+    drawSegments();
+    drawFlags();
+    drawPistons();
+
+    if (!over && !won) {
+      updatePistons(now);
+      updateBall(dt);
+      checkPistonCrush();
+      checkWin();
+    }
+
+    drawBall();
+
+    requestAnimationFrame(loop);
+  }
+
+  // Restart
+  addEventListener('keydown', e => { if (e.code === 'KeyR') resetGame(); });
+  playAgainBtn.addEventListener('click', resetGame);
+
+  // Init
+  buildWorld();
+  initClouds();
+  requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
